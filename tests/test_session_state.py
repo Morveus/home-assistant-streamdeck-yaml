@@ -256,3 +256,69 @@ async def test_subscription_precedes_snapshot(monkeypatch: pytest.MonkeyPatch) -
         for task in config._dial_refresh_tasks:
             task.cancel()
         await asyncio.gather(*config._dial_refresh_tasks, return_exceptions=True)
+
+
+async def test_reconnect_while_dial_entity_not_loaded_yet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Home Assistant just restarted: the dial entity is not in the snapshot yet.
+
+    Regression for the 01/12/2026 outage: ``update_all_dials`` raised
+    ``KeyError`` on reconnection, which made ``run`` quit the application.
+    """
+    ws = FakeWebSocket(snapshot=[], before_snapshot=[])  # entity absent
+
+    @asynccontextmanager
+    async def fake_setup_ws(*_args: Any, **_kwargs: Any):  # noqa: ANN202
+        yield ws
+
+    monkeypatch.setattr(h, "setup_ws", fake_setup_ws)
+    config = _config()
+    config.pages[0].sort_dials()
+    state: h.StateDict = {}
+    try:
+        with pytest.raises(websockets.exceptions.ConnectionClosed):
+            await h._run_connection_session(
+                "ha", "token", "wss", config, _deck(), complete_state=state,
+            )
+    finally:
+        for task in config._dial_refresh_tasks:
+            task.cancel()
+        await asyncio.gather(*config._dial_refresh_tasks, return_exceptions=True)
+
+
+def test_update_all_dials_with_missing_entity() -> None:
+    """A dial whose entity is unknown renders instead of raising."""
+    config = _config()
+    config.pages[0].sort_dials()
+    assert config.current_page().get_sorted_key(config.pages[0].dials[0]) == 0
+    h.update_all_dials(_deck(), config, {})
+
+
+async def test_run_retries_after_unexpected_session_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unexpected error in a session is retried, not a reason to quit."""
+    calls: list[int] = []
+
+    async def fake_session(*_args: Any, **_kwargs: Any) -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            msg = "number.trinnov_altitude_32_volume"
+            raise KeyError(msg)
+        raise asyncio.CancelledError  # stop the loop on the 2nd attempt
+
+    monkeypatch.setattr(h, "_run_connection_session", fake_session)
+    deck = _deck()
+    with pytest.raises(asyncio.CancelledError):
+        await h.run(deck, "ha", "token", "wss", _config(), retry_attempts=-1, retry_delay=0)
+    assert len(calls) == 2
+    deck.reset.assert_not_called()
+
+
+async def test_run_gives_up_on_unexpected_error_without_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default behaviour (no retries configured) is unchanged: quit."""
+
+    async def fake_session(*_args: Any, **_kwargs: Any) -> None:
+        raise KeyError("x")
+
+    monkeypatch.setattr(h, "_run_connection_session", fake_session)
+    deck = _deck()
+    await h.run(deck, "ha", "token", "wss", _config())
+    deck.reset.assert_called_once()

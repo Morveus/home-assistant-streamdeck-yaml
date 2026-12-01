@@ -1919,7 +1919,7 @@ def _update_state(
 
             # Handle the state entity (turning on/off display)
             if eid == config.state_entity_id:
-                is_on = complete_state[config.state_entity_id]["state"] == "on"
+                is_on = (complete_state.get(config.state_entity_id) or {}).get("state") == "on"
                 if is_on:
                     turn_on(config, deck, complete_state)
                 else:
@@ -2531,7 +2531,9 @@ def update_all_dials(
             key,
             config,
             complete_state,
-            complete_state[current_dial.entity_id],
+            # Right after a Home Assistant restart an entity may not be
+            # loaded yet: render what we have instead of raising KeyError.
+            complete_state.get(current_dial.entity_id),
         )
 
     # Clear unconfigured dial slots
@@ -3507,7 +3509,18 @@ async def run(
                 f"[ERROR] An unexpected error occurred during connection/session: {type(e).__name__}: {e}",
             )
             console.print_exception(show_locals=True)
-            break  # Exit loop on unexpected errors
+            # With retries configured, an unexpected error in a session (for
+            # instance an entity not loaded yet while Home Assistant is still
+            # starting) is retried like a dropped connection. Quitting would
+            # reset the deck while its reader thread runs, which can abort in
+            # libusb and freeze the device firmware.
+            attempt += 1
+            if retry_attempts >= 0 and attempt > retry_attempts:
+                break
+            console.log(
+                f"[INFO] Retrying in {retry_delay} seconds... (attempt {attempt + 1})",
+            )
+            await asyncio.sleep(retry_delay)
 
     console.log("Exiting application. Resetting deck.")
     deck.reset()
