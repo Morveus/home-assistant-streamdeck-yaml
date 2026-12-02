@@ -1144,6 +1144,16 @@ class Config(BaseModel):
         default=-1,
         description="Time in seconds to turn off the Stream Deck after inactivity. -1 to disable.",
     )
+    swipe_turns_off: bool = Field(
+        default=False,
+        description=(
+            "If True, swiping left or right on the Stream Deck+ touchscreen"
+            " turns the display off (like a `turn-off` button) instead of"
+            " changing page; the page-level `swipe_left` and `swipe_right`"
+            " are then ignored. Swiping again, or pressing any key or dial,"
+            " turns the display back on."
+        ),
+    )
     _current_page_index: int = PrivateAttr(default=0)
     _parent_page_index: int = PrivateAttr(default=0)
     _is_on: bool = PrivateAttr(default=True)
@@ -2733,7 +2743,15 @@ def _on_touchscreen_event_callback(
     ) -> None:
         console.log(f"Touchscreen event {event_type} called at value {value}")
         reset_inactivity_timer(config, deck)
-        if event_type == TouchscreenEventType.DRAG:
+        if event_type == TouchscreenEventType.DRAG and config.swipe_turns_off:
+            # Swiping in either direction turns the display off, or back on.
+            if config._is_on:
+                turn_off(config, deck)
+                await _sync_input_boolean(config.state_entity_id, websocket, "off")
+            else:
+                turn_on(config, deck, complete_state)
+                await _sync_input_boolean(config.state_entity_id, websocket, "on")
+        elif event_type == TouchscreenEventType.DRAG:
             # go to the page's swipe target, or to the next or previous page
             page = config.current_page()
             if value["x"] > value["x_out"]:
